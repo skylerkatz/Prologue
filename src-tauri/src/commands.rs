@@ -6,7 +6,7 @@ use prologue_core::db::Db;
 use prologue_core::diff::{self, ContextLines, DiffMode, DiffSpec, DiffSummary, FileDiff};
 use prologue_core::export::{self, ExportFormat};
 use prologue_core::guide::{self, Guide};
-use prologue_core::repo::{self, open_git_repo, BranchList, RepoInfo};
+use prologue_core::repo::{self, open_git_repo, BranchCommit, BranchList, RepoInfo};
 use prologue_core::review::{
     self, ArchivedReview, Comment, CommentState, NewComment, OpenReviewResult, ReanchorResult,
     Review, ReviewedFile,
@@ -28,6 +28,17 @@ pub fn open_repo(path: String) -> Result<RepoInfo, String> {
 #[tauri::command]
 pub fn list_branches(repo_path: String) -> Result<BranchList, String> {
     repo::list_branches(repo_path)
+}
+
+/// The branch's own commits (`base..head`), newest first, for the Since
+/// picker.
+#[tauri::command]
+pub fn list_branch_commits(
+    repo_path: String,
+    base: String,
+    head: String,
+) -> Result<Vec<BranchCommit>, String> {
+    repo::list_branch_commits(&repo_path, &base, &head)
 }
 
 /// Merge-base (three-dot) file summary: diff(merge-base(base, head), head),

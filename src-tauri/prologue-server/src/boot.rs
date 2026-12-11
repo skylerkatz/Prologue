@@ -44,6 +44,11 @@ pub struct LoadedReview {
     reviewed_files: Vec<ReviewedFile>,
     guide: Option<Guide>,
     guide_cli: GuideCliStatus,
+    /// With `since`: path → fingerprint over the whole branch diff, which
+    /// reviewed marks are stored and compared against, so narrowing the
+    /// view never flips them to "changed". None for the whole-branch view,
+    /// whose summary already carries them.
+    branch_fingerprints: Option<HashMap<String, String>>,
     /// Hunks of the files that open expanded, in summary order, until
     /// PREFETCH_LINES; the rest load on demand.
     file_diffs: Vec<FileDiff>,
@@ -51,12 +56,16 @@ pub struct LoadedReview {
 
 /// What the app does on opening a review (summary, auto-archive, resume or
 /// start the review, re-anchor, read comments, marks, and guide), done
-/// server-side in one call, plus the first files' hunks.
+/// server-side in one call, plus the first files' hunks. `since`, a commit
+/// on the branch, narrows what is shown (summary, hunks, guide) to the
+/// changes after it; the review itself stays keyed to `base`.
+#[allow(clippy::too_many_arguments)]
 pub fn load_review(
     state: &AppState,
     repo_path: &str,
     branch: &str,
     base: &str,
+    since: Option<&str>,
     mode: DiffMode,
     ignore_whitespace: bool,
     user: Option<&AmpUser>,
@@ -67,15 +76,36 @@ pub fn load_review(
         head: branch.to_owned(),
         mode,
     };
+    let view_base = since.unwrap_or(base);
+    let view_spec = DiffSpec { base: view_base.to_owned(), ..spec.clone() };
     let repo = open_git_repo(repo_path)?;
-    let view = diff::RepoDiff::compute(&repo, &spec, ignore_whitespace)?;
-    let summary = view.summary()?;
-    // Re-anchoring always runs on the full diff, whatever the view shows.
-    let full_diff = match ignore_whitespace {
+    let view = diff::RepoDiff::compute(&repo, &view_spec, ignore_whitespace)?;
+    let mut summary = view.summary()?;
+    // Re-anchoring always runs on the full, whole-branch diff, whatever the
+    // view shows.
+    let full_diff = match ignore_whitespace || since.is_some() {
         true => Some(diff::RepoDiff::compute(&repo, &spec, false)?),
         false => None,
     };
     let full = full_diff.as_ref().unwrap_or(&view);
+    let branch_fingerprints = match since {
+        Some(_) => Some(
+            full.summary()?
+                .files
+                .into_iter()
+                .map(|f| (f.path, f.fingerprint))
+                .collect::<HashMap<_, _>>(),
+        ),
+        None => None,
+    };
+    // After a merge of the base into the branch, a diff from an older
+    // branch commit also carries what the merge brought in; show only the
+    // files the branch changes (useReviewSession filters the same way).
+    if let Some(branch_files) = &branch_fingerprints {
+        summary.files.retain(|f| branch_files.contains_key(&f.path));
+        summary.total_additions = summary.files.iter().map(|f| f.additions).sum();
+        summary.total_deletions = summary.files.iter().map(|f| f.deletions).sum();
+    }
 
     let conn = state.db.lock()?;
     review::archive_stale_reviews_impl(&conn, &repo, repo_path)?;
@@ -88,7 +118,7 @@ pub fn load_review(
                 anchors,
                 comments,
                 review::list_reviewed_files_impl(&conn, r.id, reviewer(user))?,
-                guide::find_guide_impl(&conn, r.id, base, branch, mode)?,
+                guide::find_guide_impl(&conn, r.id, view_base, branch, mode)?,
             )
         }
         None => Default::default(),
@@ -107,7 +137,14 @@ pub fn load_review(
         if file.binary
             || lines > MAX_AUTO_LINES
             || lines > budget
-            || reviewed.get(file.path.as_str()) == Some(&file.fingerprint.as_str())
+            || reviewed.get(file.path.as_str()).copied()
+                == Some(
+                    branch_fingerprints
+                        .as_ref()
+                        .and_then(|b| b.get(&file.path))
+                        .unwrap_or(&file.fingerprint)
+                        .as_str(),
+                )
         {
             continue;
         }
@@ -126,6 +163,7 @@ pub fn load_review(
         reviewed_files,
         guide,
         guide_cli: guide_engine::guide_cli_status(),
+        branch_fingerprints,
         file_diffs,
     })
 }
@@ -170,7 +208,7 @@ pub fn boot_state(state: &AppState, user: Option<&AmpUser>, headers: &HeaderMap)
             _ => DiffMode::Committed,
         });
         let data =
-            load_review(state, repo_path, branch, base, mode, ignore_whitespace, user).ok()?;
+            load_review(state, repo_path, branch, base, None, mode, ignore_whitespace, user).ok()?;
         Some(json!({
             "repoPath": repo_path, "branch": branch, "base": base, "mode": mode,
             "ignoreWhitespace": ignore_whitespace, "data": data,

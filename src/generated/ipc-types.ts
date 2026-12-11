@@ -10,6 +10,15 @@ export type BranchList = { branches: Array<string>, current: string, defaultBase
  * the working-tree mode.
  */
 uncommitted: boolean, };
+export type BranchCommit = { sha: string, 
+/**
+ * First line of the message.
+ */
+summary: string, author: string, 
+/**
+ * Commit time, seconds since the Unix epoch.
+ */
+time: number, };
 export type DiffMode = "committed" | "staged" | "all";
 export type FileStatus = "added" | "modified" | "deleted" | "renamed";
 export type FileSummary = { path: string, 

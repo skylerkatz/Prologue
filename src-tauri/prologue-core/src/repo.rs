@@ -23,6 +23,57 @@ pub struct BranchList {
     pub uncommitted: bool,
 }
 
+/// One commit of a branch's own history, for the "Since" picker that
+/// narrows a review to the changes after it.
+#[derive(Serialize, Debug)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct BranchCommit {
+    pub sha: String,
+    /// First line of the message.
+    pub summary: String,
+    pub author: String,
+    /// Commit time, seconds since the Unix epoch.
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub time: i64,
+}
+
+/// At most this many commits are listed; older ones on a very long branch
+/// are left out of the picker.
+const MAX_BRANCH_COMMITS: usize = 500;
+
+/// The commits on `head` that are not on `base` (`git log base..head`),
+/// newest first. Diffing from any of them with `head` narrows the review to
+/// what came after it: the merge base of a commit on the branch is the
+/// commit itself.
+pub fn list_branch_commits(
+    repo_path: &str,
+    base: &str,
+    head: &str,
+) -> Result<Vec<BranchCommit>, String> {
+    let repo = open_git_repo(repo_path)?;
+    let head_id = crate::diff::resolve_commit(&repo, head)?.id();
+    let base_id = crate::diff::resolve_commit(&repo, base)?.id();
+    let walk_err = |e: git2::Error| format!("Failed to list commits: {}", e.message());
+    let mut walk = repo.revwalk().map_err(walk_err)?;
+    walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::TIME)
+        .map_err(walk_err)?;
+    walk.push(head_id).map_err(walk_err)?;
+    walk.hide(base_id).map_err(walk_err)?;
+    walk.take(MAX_BRANCH_COMMITS)
+        .map(|id| {
+            let commit = repo.find_commit(id.map_err(walk_err)?).map_err(walk_err)?;
+            let author = commit.author().name().unwrap_or_default().to_owned();
+            Ok(BranchCommit {
+                sha: commit.id().to_string(),
+                summary: commit.summary().unwrap_or_default().to_owned(),
+                author,
+                time: commit.time().seconds(),
+            })
+        })
+        .collect()
+}
+
 /// Open the repository at exactly `path` (no upward discovery), with
 /// user-facing error messages.
 pub fn open_git_repo(path: &str) -> Result<Repository, String> {
@@ -214,6 +265,31 @@ mod tests {
         assert!(!list_branches(fixture.path()).unwrap().uncommitted, "ignored files do not count");
         fixture.write("drafts/new.txt", "draft\n");
         assert!(list_branches(fixture.path()).unwrap().uncommitted);
+    }
+
+    #[test]
+    fn branch_commits_are_the_branchs_own_newest_first_and_skip_base_drift() {
+        let fixture = FixtureRepo::new();
+        fixture.commit_file("a.txt", "1\n", "initial");
+        fixture.create_branch("feature");
+        let first = fixture.commit_file("a.txt", "2\n", "first on feature");
+        fixture.checkout("main");
+        fixture.commit_file("drift.txt", "x\n", "drift on main");
+        fixture.checkout("feature");
+        let second = fixture.commit_file("b.txt", "3\n", "second on feature\n\nbody");
+
+        let commits = list_branch_commits(&fixture.path(), "main", "feature").unwrap();
+        let listed: Vec<(&str, &str)> = commits
+            .iter()
+            .map(|c| (c.sha.as_str(), c.summary.as_str()))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                (second.to_string().as_str(), "second on feature"),
+                (first.to_string().as_str(), "first on feature"),
+            ]
+        );
     }
 
     #[test]

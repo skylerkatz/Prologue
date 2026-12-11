@@ -303,6 +303,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::open_repo,
             commands::list_branches,
+            commands::list_branch_commits,
             commands::get_diff_summary,
             commands::get_file_diff,
             commands::get_context_lines,

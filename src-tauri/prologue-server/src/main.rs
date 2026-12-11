@@ -392,6 +392,11 @@ fn run_command(
             }
             ok(list)
         }
+        "list_branch_commits" => ok(repo::list_branch_commits(
+            &a.get::<String>("repoPath")?,
+            &a.get::<String>("base")?,
+            &a.get::<String>("head")?,
+        )?),
         "get_diff_summary" => ok(diff::get_diff_summary(
             &a.spec()?,
             a.get("ignoreWhitespace")?,
@@ -434,6 +439,7 @@ fn run_command(
             &a.get::<String>("repoPath")?,
             &a.get::<String>("branch")?,
             &a.get::<String>("base")?,
+            a.get::<Option<String>>("since")?.as_deref(),
             a.get("mode")?,
             a.get("ignoreWhitespace")?,
             user,

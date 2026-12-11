@@ -6,6 +6,7 @@
 export type {
   AnchorStatus,
   ArchivedReview,
+  BranchCommit,
   BranchList,
   CodeAnchor,
   Comment,

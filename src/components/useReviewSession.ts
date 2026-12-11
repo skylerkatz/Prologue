@@ -27,6 +27,7 @@ import type {
   AnchorStatus,
   Comment,
   DiffSummary,
+  FileSummary,
   Guide,
   Review,
   DiffMode,
@@ -38,7 +39,17 @@ import type {
  */
 export interface DiffViewState {
   summary: DiffSummary;
+  /** What the diff is computed from: the review's base, or the Since
+   * commit when the view is narrowed to a range of the branch. */
   base: string;
+  /** The review's base. Re-anchoring and export always run against the
+   * whole branch, so a narrowed view never orphans comments. */
+  reviewBase: string;
+  /** The Since commit narrowing the view, or null for the whole branch. */
+  since: string | null;
+  /** With `since`: path → fingerprint over the whole branch diff, which
+   * reviewed marks are stored and compared against; null otherwise. */
+  branchFingerprints: ReadonlyMap<string, string> | null;
   head: string;
   mode: DiffMode;
   /** The summary was computed with whitespace changes ignored (git `-w`). */
@@ -47,6 +58,12 @@ export interface DiffViewState {
    * previous diff is never replayed. DiffView itself reconciles across
    * fetches instead of remounting. */
   generation: number;
+}
+
+/** The fingerprint reviewed marks use for `file`: its whole-branch one, so
+ * narrowing the view with Since never flips a mark to "changed". */
+export function markFingerprint(view: DiffViewState, file: FileSummary): string {
+  return view.branchFingerprints?.get(file.path) ?? file.fingerprint;
 }
 
 /** The active review pinned to the view it was opened against. */
@@ -113,20 +130,42 @@ const NO_REVIEW_DATA = {
   reviewedFiles: new Map<string, string>(),
 };
 
+/** A narrowed summary without the files the branch does not change: after
+ * a merge of the base into the branch, a diff from an older branch commit
+ * also carries everything the merge brought in. prologue-server's
+ * load_review filters the same way. */
+function onlyBranchFiles(
+  summary: DiffSummary,
+  branchFingerprints: ReadonlyMap<string, string>,
+): DiffSummary {
+  const files = summary.files.filter((f) => branchFingerprints.has(f.path));
+  return {
+    ...summary,
+    files,
+    totalAdditions: files.reduce((n, f) => n + f.additions, 0),
+    totalDeletions: files.reduce((n, f) => n + f.deletions, 0),
+  };
+}
+
 /** The app's load: local IPC calls are cheap, so it makes them one by one. */
 async function loadInApp(
   repoPath: string,
   branch: string,
   base: string,
+  since: string | null,
   mode: DiffMode,
   ignoreWhitespace: boolean,
 ) {
   // The summary is independent of review bookkeeping, so it runs in
   // parallel with the auto-archive pass (reviews whose branch merged or
   // vanished) — which must itself land before resuming (or starting)
-  // this branch's review.
-  const [summary] = await Promise.all([
-    getDiffSummary(repoPath, base, branch, mode, ignoreWhitespace),
+  // this branch's review. A narrowed view also reads the whole-branch
+  // summary for the fingerprints reviewed marks compare against.
+  const [summary, branchSummary] = await Promise.all([
+    getDiffSummary(repoPath, since ?? base, branch, mode, ignoreWhitespace),
+    since === null
+      ? null
+      : getDiffSummary(repoPath, base, branch, mode, false),
     archiveStaleReviews(repoPath),
   ]);
   const opened = await openReview(repoPath, branch, base, mode);
@@ -134,7 +173,20 @@ async function loadInApp(
     opened.review !== null && opened.review.status === "active"
       ? await fetchReviewData(repoPath, base, branch, mode, opened.review.id)
       : NO_REVIEW_DATA;
-  return { summary, opened, data, seed: null };
+  const branchFingerprints =
+    branchSummary === null
+      ? null
+      : new Map(branchSummary.files.map((f) => [f.path, f.fingerprint]));
+  return {
+    summary:
+      branchFingerprints === null
+        ? summary
+        : onlyBranchFiles(summary, branchFingerprints),
+    branchFingerprints,
+    opened,
+    data,
+    seed: null,
+  };
 }
 
 /** Web mode's load: each call is a round trip through the portal, so the
@@ -144,17 +196,30 @@ async function loadOnServer(
   repoPath: string,
   branch: string,
   base: string,
+  since: string | null,
   mode: DiffMode,
   ignoreWhitespace: boolean,
 ) {
   const loaded =
-    takeBootReview(repoPath, branch, base, mode, ignoreWhitespace) ??
-    (await loadReview(repoPath, branch, base, mode, ignoreWhitespace));
-  const params = { repoPath, base, head: branch, mode, ignoreWhitespace };
+    (since === null
+      ? takeBootReview(repoPath, branch, base, mode, ignoreWhitespace)
+      : null) ??
+    (await loadReview(repoPath, branch, base, since, mode, ignoreWhitespace));
+  const params = {
+    repoPath,
+    base: since ?? base,
+    head: branch,
+    mode,
+    ignoreWhitespace,
+  };
   primeFileDiffs(params, loaded.summary.files, loaded.fileDiffs);
   warmHighlighter(loaded.summary.files.map((f) => f.path));
   return {
     summary: loaded.summary,
+    branchFingerprints:
+      loaded.branchFingerprints === null
+        ? null
+        : new Map(Object.entries(loaded.branchFingerprints)),
     opened: { review: loaded.review, branchMerged: loaded.branchMerged },
     data: {
       anchors: new Map<number, AnchorStatus>(
@@ -178,8 +243,8 @@ export interface GuideSeed {
 }
 
 /**
- * Owns the review session for one (repo, branch, base, mode, whitespace)
- * combination: computes the diff summary, resumes (or starts) the branch's
+ * Owns the review session for one (repo, branch, base, since, mode,
+ * whitespace) combination: computes the diff summary, resumes (or starts) the branch's
  * review, and keeps its comments fresh — including the `comments-changed`
  * re-read when other writers (the prologue CLI, other web viewers) commit
  * to reviews.db.
@@ -188,6 +253,10 @@ export function useReviewSession(
   repoPath: string,
   branch: string,
   baseBranch: string,
+  since: string | null,
+  /** False while the Since range is being checked against the branch;
+   * nothing loads until it is, and the current view stays up. */
+  rangeReady: boolean,
   mode: DiffMode,
   hideWhitespace: boolean,
   refreshKey: number,
@@ -210,16 +279,24 @@ export function useReviewSession(
   const [guideSeed, setGuideSeed] = useState<GuideSeed | null>(null);
 
   useEffect(() => {
-    if (!branch || !baseBranch) {
+    if (!branch || !baseBranch || !rangeReady) {
       return;
     }
     let cancelled = false;
     setLoading(true);
     setError(null);
     (async () => {
-      const { summary, opened, data, seed } = isTauri()
-        ? await loadInApp(repoPath, branch, baseBranch, mode, hideWhitespace)
-        : await loadOnServer(repoPath, branch, baseBranch, mode, hideWhitespace);
+      const args = [
+        repoPath,
+        branch,
+        baseBranch,
+        since,
+        mode,
+        hideWhitespace,
+      ] as const;
+      const { summary, branchFingerprints, opened, data, seed } = isTauri()
+        ? await loadInApp(...args)
+        : await loadOnServer(...args);
       const active =
         opened.review !== null && opened.review.status === "active"
           ? opened.review
@@ -230,7 +307,10 @@ export function useReviewSession(
       generation.current += 1;
       const nextView: DiffViewState = {
         summary,
-        base: baseBranch,
+        base: since ?? baseBranch,
+        reviewBase: baseBranch,
+        since,
+        branchFingerprints,
         head: branch,
         mode,
         ignoreWhitespace: hideWhitespace,
@@ -267,7 +347,16 @@ export function useReviewSession(
     return () => {
       cancelled = true;
     };
-  }, [repoPath, branch, baseBranch, mode, hideWhitespace, refreshKey]);
+  }, [
+    repoPath,
+    branch,
+    baseBranch,
+    since,
+    rangeReady,
+    mode,
+    hideWhitespace,
+    refreshKey,
+  ]);
 
   // External writers (the prologue CLI) commit to reviews.db behind the
   // app's back; the backend's database watcher emits `comments-changed`
@@ -289,7 +378,7 @@ export function useReviewSession(
       // (and collapse files) mid-review, or undo a toggle still in flight.
       const args = [
         pinned.review.repoPath,
-        pinned.view.base,
+        pinned.view.reviewBase,
         pinned.view.head,
         pinned.view.mode,
         pinned.review.id,

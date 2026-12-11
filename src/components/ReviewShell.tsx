@@ -5,7 +5,8 @@ import {
   MENU_SHOW_SHORTCUTS_EVENT,
   MENU_VIEW_ARCHIVED_EVENT,
 } from "../generated/events";
-import type { BranchList, RepoInfo, DiffMode } from "../types";
+import type { BranchCommit, BranchList, RepoInfo, DiffMode } from "../types";
+import { listBranchCommits } from "../ipc";
 import { ArchivedReviews } from "./ArchivedReviews";
 import { BranchSelect } from "./BranchSelect";
 import { DiffView } from "./DiffView";
@@ -19,6 +20,7 @@ import { ModeToggle } from "./ModeToggle";
 import { OrphanedComments } from "./OrphanedComments";
 import { ReviewCommentsPanel } from "./ReviewCommentsPanel";
 import { ShortcutHelp } from "./ShortcutHelp";
+import { shortSha, SinceSelect } from "./SinceSelect";
 import { WhitespaceToggle } from "./WhitespaceToggle";
 import {
   NARROW_LAYOUT_QUERY,
@@ -72,10 +74,66 @@ export function ReviewShell({
   onHideWhitespaceChange,
   onSwitchRepo,
 }: ReviewShellProps) {
+  // The Since range narrows the view to the changes after one branch
+  // commit. It belongs to one (repo, branch, base): switching any of them
+  // goes back to the whole branch.
+  const rangeKey = `${repo.path}\u0000${branch}\u0000${baseBranch}`;
+  const [range, setRange] = useState<{ key: string; since: string | null }>({
+    key: rangeKey,
+    since: null,
+  });
+  const [commits, setCommits] = useState<{
+    key: string;
+    refreshKey: number;
+    list: BranchCommit[];
+  } | null>(null);
+  const branchCommits = commits?.key === rangeKey ? commits.list : null;
+  const picked = range.key === rangeKey ? range.since : null;
+  // A refresh (a commit, a rebase) can move the branch out from under the
+  // picked commit, so a narrowed view waits for the list read at this
+  // refresh before it loads: a commit that left the branch cannot narrow
+  // it, and loading it first would show a diff from outside the branch.
+  const commitsFresh =
+    branchCommits !== null && commits?.refreshKey === refreshKey;
+  const rangeReady = picked === null || commitsFresh;
+  const since =
+    picked !== null &&
+    commitsFresh &&
+    branchCommits.some((c) => c.sha === picked)
+      ? picked
+      : null;
+  const setSince = useCallback(
+    (sha: string | null) => setRange({ key: rangeKey, since: sha }),
+    [rangeKey],
+  );
+  useEffect(() => {
+    if (!branch || !baseBranch) {
+      return;
+    }
+    let cancelled = false;
+    listBranchCommits(repo.path, baseBranch, branch)
+      .then((list) => {
+        if (!cancelled) {
+          setCommits({ key: rangeKey, refreshKey, list });
+        }
+      })
+      .catch(() => {
+        // The picker then offers only "All changes".
+        if (!cancelled) {
+          setCommits({ key: rangeKey, refreshKey, list: [] });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [repo.path, branch, baseBranch, rangeKey, refreshKey]);
+
   const session = useReviewSession(
     repo.path,
     branch,
     baseBranch,
+    since,
+    rangeReady,
     mode,
     hideWhitespace,
     refreshKey,
@@ -92,6 +150,24 @@ export function ReviewShell({
     openCounts,
   } = useReviewDerived(session, hideResolved);
   const guideState = useGuide(session);
+
+  /** The branch commit your newest comment was written at: comments store
+   * the branch tip they were made on. Agent replies (the CLI's free-text
+   * authors) don't count, and neither does a commit rewritten away. */
+  const lastReview = useMemo(() => {
+    if (branchCommits === null) {
+      return null;
+    }
+    const onBranch = new Set(branchCommits.map((c) => c.sha));
+    let newest: { id: number; sha: string } | null = null;
+    for (const c of comments) {
+      const yours = c.author === "reviewer" || c.authorId !== null;
+      if (yours && onBranch.has(c.commitSha) && (newest === null || c.id > newest.id)) {
+        newest = { id: c.id, sha: c.commitSha };
+      }
+    }
+    return newest?.sha ?? null;
+  }, [comments, branchCommits]);
   const { generating: guideGenerating, onCancel: onCancelGuide } = guideState;
   const {
     onToggleReviewed,
@@ -243,7 +319,7 @@ export function ReviewShell({
       !branchMerged
         ? {
             repoPath: repo.path,
-            base: view.base,
+            base: view.reviewBase,
             head: view.head,
             mode: view.mode,
             reviewId: review.id,
@@ -314,6 +390,17 @@ export function ReviewShell({
       />
     </div>
   );
+  const sinceControl = (
+    <div className="control">
+      <span>Show</span>
+      <SinceSelect
+        value={since}
+        commits={branchCommits}
+        lastReview={lastReview}
+        onChange={setSince}
+      />
+    </div>
+  );
   const viewControls = (
     <>
       <ModeToggle mode={mode} onChange={onModeChange} />
@@ -376,7 +463,12 @@ export function ReviewShell({
     >
       {webMode ? (
         <WebToolbar
-          base={baseControl}
+          base={
+            <>
+              {baseControl}
+              {sinceControl}
+            </>
+          }
           viewControls={viewControls}
           send={exportButton}
           onOpenFiles={narrow ? () => setFilesOpen(true) : null}
@@ -409,6 +501,7 @@ export function ReviewShell({
               onChange={onBranchChange}
             />
           </div>
+          {sinceControl}
           <div className="toolbar-spacer" />
           {viewControls}
           {exportButton}
@@ -448,9 +541,27 @@ export function ReviewShell({
         ) : view.summary.files.length === 0 && comments.length === 0 ? (
           <div className="diff-empty">
             <p>
-              No changes between <code>{view.summary.baseRef}</code> and{" "}
-              <code>{view.summary.headRef}</code>.
+              {view.since !== null ? (
+                <>
+                  No changes after <code>{shortSha(view.since)}</code> on{" "}
+                  <code>{view.summary.headRef}</code>.
+                </>
+              ) : (
+                <>
+                  No changes between <code>{view.summary.baseRef}</code> and{" "}
+                  <code>{view.summary.headRef}</code>.
+                </>
+              )}
             </p>
+            {view.since !== null && (
+              <button
+                type="button"
+                className="refresh-button"
+                onClick={() => setSince(null)}
+              >
+                Show all changes
+              </button>
+            )}
             {mode !== "all" &&
               branchList.uncommitted &&
               branch === branchList.current && (
@@ -514,6 +625,7 @@ export function ReviewShell({
                 head={view.head}
                 mode={view.mode}
                 ignoreWhitespace={view.ignoreWhitespace}
+                narrowed={view.since !== null}
                 summary={displaySummary ?? view.summary}
                 scrollTarget={
                   scrollTarget?.generation === view.generation

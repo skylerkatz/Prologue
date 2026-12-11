@@ -20,6 +20,7 @@ fn bindings() -> String {
     let decls = [
         crate::repo::RepoInfo::decl(),
         crate::repo::BranchList::decl(),
+        crate::repo::BranchCommit::decl(),
         crate::diff::DiffMode::decl(),
         crate::diff::FileStatus::decl(),
         crate::diff::FileSummary::decl(),

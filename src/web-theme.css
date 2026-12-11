@@ -1121,3 +1121,12 @@
   background: var(--amp-accent);
   color: var(--text-strong);
 }
+
+:root[data-ui="web"] .branch-select-button.since-active {
+  border-color: var(--amp-foreground);
+  box-shadow: none;
+}
+
+:root[data-ui="web"] .since-option {
+  font-family: var(--font-sans);
+}

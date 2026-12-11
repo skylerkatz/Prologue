@@ -2448,3 +2448,71 @@ body.sidebar-resizing * {
   flex-basis: 100%;
   color: var(--renamed);
 }
+
+/* Since picker: narrows the review to changes after one branch commit. */
+.since-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.branch-select-button.since-active {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.since-clear {
+  font-size: 11px;
+  line-height: 1;
+  color: var(--text-muted);
+  background: none;
+  border: none;
+  padding: 4px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.since-clear:hover {
+  color: var(--text);
+  background: var(--bg-well);
+}
+
+.since-select-menu {
+  min-width: 320px;
+  max-width: 420px;
+}
+
+.since-option {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-family: var(--font-sans);
+}
+
+.since-option-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.since-option-detail {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.since-option.pinned .since-option-label {
+  font-weight: 600;
+}
+
+/* The pinned shortcuts end where the commit list starts. */
+.since-option.pinned + .since-option:not(.pinned) {
+  border-top: 1px solid var(--border);
+}
+
+.since-option.current .since-option-detail {
+  font-weight: 400;
+}

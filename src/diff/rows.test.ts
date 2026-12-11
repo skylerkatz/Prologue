@@ -539,7 +539,30 @@ describe("buildRows: comments, threads, and composers", () => {
     // of silently vanishing.
     const flagged = buildRows(files, states(), index, noReplies, null, true);
     expect(flagged.filter((r) => r.kind === "hiddenComments")).toEqual([
-      { kind: "hiddenComments", fi: 0, count: 1 },
+      { kind: "hiddenComments", fi: 0, count: 1, reason: "whitespace" },
+    ]);
+  });
+
+  it("in a narrowed view, counts old-side and off-range comments instead of placing them", () => {
+    // Old line 11 exists in the narrowed diff, but the comment's number
+    // counts from the branch's base, so it must not attach there.
+    const oldSide = comment({ id: 8, side: "old", startLine: 11, endLine: 11 });
+    const hosted = comment({ id: 7, side: "new", endLine: 11 });
+    const offRange = comment({ id: 9, side: "new", startLine: 5, endLine: 5 });
+    const rows = buildRows(
+      files,
+      states(),
+      indexComments(files, [oldSide, hosted, offRange], noStatuses, true),
+      noReplies,
+      null,
+      false,
+      true,
+    );
+    expect(
+      rows.filter((r) => r.kind === "comment").map((r) => r.kind === "comment" && r.comment.id),
+    ).toEqual([7]);
+    expect(rows.filter((r) => r.kind === "hiddenComments")).toEqual([
+      { kind: "hiddenComments", fi: 0, count: 2, reason: "range" },
     ]);
   });
 

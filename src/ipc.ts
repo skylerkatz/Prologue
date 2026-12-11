@@ -2,6 +2,7 @@ import { invoke as tauriInvoke, isTauri } from "@tauri-apps/api/core";
 import { webInvoke } from "./web";
 import type {
   ArchivedReview,
+  BranchCommit,
   BranchList,
   Comment,
   CommentState,
@@ -41,6 +42,16 @@ export function openRepo(path: string): Promise<RepoInfo> {
 
 export function listBranches(repoPath: string): Promise<BranchList> {
   return invoke("list_branches", { repoPath });
+}
+
+/** The branch's own commits (`base..head`), newest first: what the Since
+ * picker can narrow the review to. */
+export function listBranchCommits(
+  repoPath: string,
+  base: string,
+  head: string,
+): Promise<BranchCommit[]> {
+  return invoke("list_branch_commits", { repoPath, base, head });
 }
 
 export function getDiffSummary(
@@ -264,19 +275,31 @@ export interface LoadedReview {
   reviewedFiles: ReviewedFile[];
   guide: Guide | null;
   guideCli: GuideCliStatus;
+  /** With `since`: path → fingerprint over the whole branch diff, what
+   * reviewed marks compare against; null for the whole-branch view. */
+  branchFingerprints: Record<string, string> | null;
   fileDiffs: FileDiff[];
 }
 
 /** Open the branch's review and read everything it shows, in one round
- * trip (web mode). */
+ * trip (web mode). `since`, a commit on the branch, narrows the summary,
+ * hunks, and guide to the changes after it. */
 export function loadReview(
   repoPath: string,
   branch: string,
   base: string,
+  since: string | null,
   mode: DiffMode,
   ignoreWhitespace: boolean,
 ): Promise<LoadedReview> {
-  return invoke("load_review", { repoPath, branch, base, mode, ignoreWhitespace });
+  return invoke("load_review", {
+    repoPath,
+    branch,
+    base,
+    since,
+    mode,
+    ignoreWhitespace,
+  });
 }
 
 /** Re-anchor and re-read a review's comments in one round trip (web mode;

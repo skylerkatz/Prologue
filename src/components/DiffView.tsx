@@ -151,6 +151,10 @@ interface DiffViewProps {
   /** Fetch file hunks with whitespace changes ignored (git `-w`); must match
    * the setting the summary was computed with. */
   ignoreWhitespace: boolean;
+  /** The diff is narrowed to a range of the branch (Since). Its old side is
+   * then the Since commit, which comments cannot be anchored to, so removed
+   * lines take no new comments. */
+  narrowed: boolean;
   summary: DiffSummary;
   /** Rendered inside the scroll pane above the file cards (the orphaned
    * bucket) so it scrolls out of frame with the diff. */
@@ -191,6 +195,7 @@ export function DiffView({
   head,
   mode,
   ignoreWhitespace,
+  narrowed,
   summary,
   topContent,
   scrollTarget,
@@ -890,8 +895,8 @@ export function DiffView({
   const { toast, copyPath } = useCopyPath(repoPath);
 
   const commentIndex = useMemo(
-    () => indexComments(summary.files, comments, anchorStatuses),
-    [summary.files, comments, anchorStatuses],
+    () => indexComments(summary.files, comments, anchorStatuses, narrowed),
+    [summary.files, comments, anchorStatuses, narrowed],
   );
 
   const rows = useMemo(
@@ -903,8 +908,17 @@ export function DiffView({
         replies,
         composer,
         ignoreWhitespace,
+        narrowed,
       ),
-    [summary.files, states, commentIndex, replies, composer, ignoreWhitespace],
+    [
+      summary.files,
+      states,
+      commentIndex,
+      replies,
+      composer,
+      ignoreWhitespace,
+      narrowed,
+    ],
   );
 
   // Height of the content rendered above the virtual list (the orphaned
@@ -1439,6 +1453,7 @@ export function DiffView({
               onExpand={expandGap}
               onGutterDown={gutterDown}
               onRowEnter={rowEnter}
+              oldSideLocked={narrowed}
               onAddFileComment={addFileComment}
               onStartReply={startReply}
               onComposerSubmit={submitComposer}
@@ -1528,6 +1543,8 @@ interface RowContentProps {
   onExpand: (path: string, gi: number, direction: ExpandDirection) => void;
   onGutterDown: (path: string, hi: number, line: DiffLine, shiftKey: boolean) => void;
   onRowEnter: (path: string, hi: number, line: DiffLine) => void;
+  /** Removed lines take no comments (narrowed view). */
+  oldSideLocked: boolean;
   onAddFileComment: (path: string) => void;
   onStartReply: (path: string, rootId: number) => void;
   onComposerSubmit: (body: string) => Promise<void>;
@@ -1571,6 +1588,7 @@ const RowContent = memo(function RowContent({
   onExpand,
   onGutterDown,
   onRowEnter,
+  oldSideLocked,
   onAddFileComment,
   onStartReply,
   onComposerSubmit,
@@ -1629,8 +1647,10 @@ const RowContent = memo(function RowContent({
     case "hiddenComments":
       return (
         <div className="diff-hidden-comments">
-          {row.count} {row.count === 1 ? "comment" : "comments"} on hidden
-          lines — show whitespace to view.
+          {row.count} {row.count === 1 ? "comment" : "comments"}{" "}
+          {row.reason === "range"
+            ? "not shown in this range — show all changes to view."
+            : "on hidden lines — show whitespace to view."}
         </div>
       );
     case "hunk":
@@ -1687,7 +1707,9 @@ const RowContent = memo(function RowContent({
         <LineRow
           line={row.line}
           path={path}
-          hi={row.hi}
+          hi={
+            oldSideLocked && row.line.kind === "deletion" ? undefined : row.hi
+          }
           tokens={tokens}
           selected={selected}
           onGutterDown={onGutterDown}
@@ -2020,7 +2042,8 @@ function LineRow({
 }: {
   line: DiffLine;
   path: string;
-  /** Absent for expanded gap-context lines, which are not commentable. */
+  /** Absent for lines that take no comments: expanded gap context, and
+   * removed lines in a narrowed view. */
   hi: number | undefined;
   /** Syntax tokens for this line; absent until its hunk is tokenized. */
   tokens: LineTokens | undefined;

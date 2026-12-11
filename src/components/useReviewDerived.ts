@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { groupReplies, type Comment, type FileReviewState } from "../types";
-import type { ReviewSession } from "./useReviewSession";
+import { markFingerprint, type ReviewSession } from "./useReviewSession";
 
 /**
  * Thread roots stranded by their file leaving the diff entirely. Anchor-
@@ -35,10 +35,16 @@ export function useReviewDerived(session: ReviewSession, hideResolved: boolean) 
    * is "changed" (changed since review); unmarked files are absent. */
   const reviewStates = useMemo(() => {
     const map = new Map<string, FileReviewState>();
-    for (const f of view?.summary.files ?? []) {
+    if (view === null) {
+      return map;
+    }
+    for (const f of view.summary.files) {
       const stored = reviewedFiles.get(f.path);
       if (stored !== undefined) {
-        map.set(f.path, stored === f.fingerprint ? "reviewed" : "changed");
+        map.set(
+          f.path,
+          stored === markFingerprint(view, f) ? "reviewed" : "changed",
+        );
       }
     }
     return map;
@@ -84,7 +90,13 @@ export function useReviewDerived(session: ReviewSession, hideResolved: boolean) 
    * present render inside that file's section instead (see `diffComments`).
    */
   const orphanedComments = useMemo(() => {
-    const paths = new Set(view?.summary.files.map((f) => f.path) ?? []);
+    // A narrowed view (Since) leaves out files changed only before its
+    // commit; their comments are out of view, not orphaned.
+    const paths = new Set(
+      view?.branchFingerprints?.keys() ??
+        view?.summary.files.map((f) => f.path) ??
+        [],
+    );
     return fileGoneRoots(visibleComments, paths);
   }, [visibleComments, view]);
 

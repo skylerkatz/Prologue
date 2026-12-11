@@ -175,8 +175,14 @@ export type Row =
   /** `whitespaceHidden` relabels the body: the file has changes, they are
    * all whitespace and the hide-whitespace toggle dropped them. */
   | { kind: "empty"; fi: number; whitespaceHidden: boolean }
-  /** Line comments whose host line disappeared under hide-whitespace. */
-  | { kind: "hiddenComments"; fi: number; count: number }
+  /** Line comments with no host line: dropped by hide-whitespace, or
+   * outside a narrowed (Since) range. */
+  | {
+      kind: "hiddenComments";
+      fi: number;
+      count: number;
+      reason: "whitespace" | "range";
+    }
   /** Rendered markdown preview of the whole new side, replacing the file's
    * hunk/line rows while `previewMode` is on. One measured row. */
   | { kind: "preview"; fi: number }
@@ -298,6 +304,11 @@ export interface FileComments {
    * line index — their stale `side:endLine` would place them at a wrong
    * line or drop them if the host line is gone. */
   orphaned: Comment[];
+  /** Old-side line comments in a narrowed (Since) view. Their line numbers
+   * count from the branch's base, but a narrowed diff's old side is the
+   * Since commit, so they have no trustworthy host row; buildRows counts
+   * them as hidden instead. */
+  offRange: number;
 }
 
 const lineCommentKey = (side: CommentSide, endLine: number): string =>
@@ -311,6 +322,8 @@ export function indexComments(
   files: FileSummary[],
   comments: Comment[],
   anchorStatuses: ReadonlyMap<number, AnchorStatus>,
+  /** The view is narrowed to a range of the branch (Since). */
+  narrowed = false,
 ): Map<number, FileComments> {
   const byPath = new Map(files.map((file, fi) => [file.path, fi]));
   const index = new Map<number, FileComments>();
@@ -332,11 +345,17 @@ export function indexComments(
     }
     let entry = index.get(fi);
     if (entry === undefined) {
-      entry = { file: [], line: new Map(), orphaned: [] };
+      entry = { file: [], line: new Map(), orphaned: [], offRange: 0 };
       index.set(fi, entry);
     }
     if (anchorStatuses.get(comment.id) === "orphaned") {
       entry.orphaned.push(comment);
+    } else if (
+      narrowed &&
+      comment.level === "line" &&
+      comment.side === "old"
+    ) {
+      entry.offRange += 1;
     } else if (
       comment.level === "line" &&
       comment.side !== null &&
@@ -376,6 +395,9 @@ export function buildRows(
   /** The hide-whitespace toggle the diffs were fetched with; drives the
    * empty-state relabel and the hidden-comments indicator. */
   ignoreWhitespace: boolean,
+  /** The view is narrowed to a range of the branch (Since): line comments
+   * outside the shown hunks are counted, like hide-whitespace's. */
+  narrowed = false,
 ): Row[] {
   const rows: Row[] = [];
   // A thread root followed by its replies and (if open here) the reply
@@ -442,9 +464,9 @@ export function buildRows(
     // no host row below and would silently vanish from the inline view;
     // count them so an indicator row can point at the toggle. They are not
     // orphans — the sidebar still lists them.
-    let hiddenComments = 0;
+    let hiddenComments = fileComments?.offRange ?? 0;
     if (
-      ignoreWhitespace &&
+      (ignoreWhitespace || narrowed) &&
       fileComments !== undefined &&
       fileComments.line.size > 0
     ) {
@@ -460,15 +482,21 @@ export function buildRows(
         }
       }
     }
+    const hiddenRow: Row = {
+      kind: "hiddenComments",
+      fi,
+      count: hiddenComments,
+      reason: narrowed ? "range" : "whitespace",
+    };
     if (diff.hunks.length === 0) {
       rows.push({ kind: "empty", fi, whitespaceHidden: ignoreWhitespace });
       if (hiddenComments > 0) {
-        rows.push({ kind: "hiddenComments", fi, count: hiddenComments });
+        rows.push(hiddenRow);
       }
       return;
     }
     if (hiddenComments > 0) {
-      rows.push({ kind: "hiddenComments", fi, count: hiddenComments });
+      rows.push(hiddenRow);
     }
     const lineComposer =
       composer?.level === "line" && composer.path === file.path

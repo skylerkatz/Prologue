@@ -8,7 +8,7 @@ import {
   updateCommentState,
 } from "../ipc";
 import type { CommentState, NewCommentInput } from "../types";
-import type { ReviewSession } from "./useReviewSession";
+import { markFingerprint, type ReviewSession } from "./useReviewSession";
 
 /**
  * The review's mutation callbacks: comment CRUD, lifecycle transitions, and
@@ -37,20 +37,21 @@ export function useCommentMutations(session: ReviewSession) {
       if (file === undefined) {
         return;
       }
+      const fingerprint = markFingerprint(pinned.view, file);
       const previous = reviewedRef.current;
-      const wasReviewed = previous.get(path) === file.fingerprint;
+      const wasReviewed = previous.get(path) === fingerprint;
       const next = new Map(previous);
       if (wasReviewed) {
         next.delete(path);
       } else {
         // Marking an unreviewed or "changed since review" file both store the
         // fingerprint currently on screen — the user reviewed what they saw.
-        next.set(path, file.fingerprint);
+        next.set(path, fingerprint);
       }
       setReviewedFiles(next);
       const op = wasReviewed
         ? unmarkFileReviewed(pinned.review.id, path)
-        : markFileReviewed(pinned.review.id, path, file.fingerprint);
+        : markFileReviewed(pinned.review.id, path, fingerprint);
       op.catch(() => {
         if (current.current?.review.id === pinned.review.id) {
           setReviewedFiles(previous);
@@ -79,10 +80,11 @@ export function useCommentMutations(session: ReviewSession) {
         if (file === undefined) {
           continue;
         }
+        const fingerprint = markFingerprint(pinned.view, file);
         if (reviewed) {
-          if (previous.get(path) !== file.fingerprint) {
-            next.set(path, file.fingerprint);
-            ops.push(markFileReviewed(pinned.review.id, path, file.fingerprint));
+          if (previous.get(path) !== fingerprint) {
+            next.set(path, fingerprint);
+            ops.push(markFileReviewed(pinned.review.id, path, fingerprint));
           }
         } else if (previous.has(path)) {
           next.delete(path);
@@ -108,9 +110,12 @@ export function useCommentMutations(session: ReviewSession) {
       if (pinned === null) {
         throw "No active review";
       }
+      // Against the whole branch, as every re-anchor runs: a narrowed view
+      // shows the same new-side lines, and its old side (the Since commit)
+      // takes no comments.
       const comment = await createComment(
         pinned.review.repoPath,
-        pinned.view.base,
+        pinned.view.reviewBase,
         pinned.view.head,
         pinned.view.mode,
         { reviewId: pinned.review.id, ...input },
