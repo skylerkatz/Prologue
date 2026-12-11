@@ -1,5 +1,10 @@
 [
   {
+    "version": "0.10.0",
+    "date": "2026-12-11",
+    "notes": "## New\n\n- Review only what changed since a given commit. The new Show picker, next to Base, narrows the diff to the changes after any commit on the branch, newest first and searchable. Choose All changes to see the whole branch again\n- Since last review, pinned at the top of Show, jumps to the changes made after your newest comment\n- Comments, Viewed marks, Export, and Send to Amp still cover the whole branch while the diff is narrowed. Comments outside the range are counted on their file instead of shown, and removed lines can’t take new comments until you switch back to All changes"
+  },
+  {
     "version": "0.9.0",
     "date": "2026-11-30",
     "notes": "## New\n\n- Review guides now work in multiplayer Amp threads. Update the Prologue Amp plugin from the banner to turn this on; until then, Guide explains why it can’t run there instead of showing the raw Amp CLI error\n- Prologue now runs in Amp orbs on ARM64 (aarch64) Linux, not just x86_64\n\n## Fixed\n\n- Replying to a comment thread that was already sent to Amp makes Send to Amp count it again, so you can send your follow-up. Amp’s own replies don’t re-enable it\n- If the Prologue Amp plugin isn’t listening, Guide fails after 15 seconds with a hint to reload plugins, instead of waiting two minutes"
